@@ -8,6 +8,45 @@ from dataclasses import dataclass, field
 from typing import List, Tuple, Optional
 
 
+_FEED_KW = ("breakfast", "lunch", "dinner", "feed", "meal", "food")
+_EXERCISE_KW = ("walk", "exercise", "run", "play", "training", "playdate")
+_GROOM_KW = ("groom", "brush", "nail", "bath", "ear clean")
+_MED_KW = ("medic", "pill", "tablet", "dose", "injection")
+
+
+def _task_constraint_order(task: "Task", pet: "Pet") -> int:
+    """Return a knowledge-base-derived sort index for ordering tasks within the schedule.
+
+    Rules derived from the knowledge base:
+    - Medication always first (must be given on a consistent schedule)
+    - Dogs: feeding before exercise (avoid bloat; 30-min gap rule)
+    - Cats: exercise before feeding (natural hunt-then-eat pattern)
+    - Grooming always after exercise (pets are calmer post-exercise)
+    - Everything else sits at the same level as exercise (index 2)
+
+    Used as a secondary sort key after priority so that same-priority tasks
+    are ordered according to pet care best practices.
+    """
+    title = task.title.lower()
+    species = getattr(pet, "species", "").lower()
+
+    if any(kw in title for kw in _MED_KW):
+        return 0
+    if any(kw in title for kw in _GROOM_KW):
+        return 3
+    if "cat" in species:
+        if any(kw in title for kw in _EXERCISE_KW):
+            return 1
+        if any(kw in title for kw in _FEED_KW):
+            return 2
+    else:
+        if any(kw in title for kw in _FEED_KW):
+            return 1
+        if any(kw in title for kw in _EXERCISE_KW):
+            return 2
+    return 2
+
+
 def _mins_to_time(mins: int) -> str:
     """Convert minutes-from-midnight to a 12-hour clock string (e.g. 390 -> '6:30 AM')."""
     h = mins // 60
@@ -207,11 +246,12 @@ class Scheduler:
 
         priority_rank = {"high": 3, "medium": 2, "low": 1}
 
-        # --- Sort: high priority → shorter duration ---
+        # --- Sort: high priority → knowledge-base constraint order → shorter duration ---
         task_pet_pairs_sorted = sorted(
             task_pet_pairs,
             key=lambda tp: (
                 -priority_rank.get(tp[1].priority.lower(), 0),
+                _task_constraint_order(tp[1], tp[0]),
                 tp[1].duration_minutes,
             ),
         )

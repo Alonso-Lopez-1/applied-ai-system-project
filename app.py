@@ -1,5 +1,7 @@
 import streamlit as st
 from pawpal_system import Owner, Pet, Task, Scheduler
+from rag import load_docs, retrieve, get_retrieval_preview
+from ai_advisor import get_schedule_analysis
 
 st.set_page_config(page_title="PawPal+", page_icon="🐾", layout="centered")
 
@@ -20,6 +22,12 @@ if "action_msg" not in st.session_state:
 
 if "conflicts" not in st.session_state:
     st.session_state.conflicts = []
+
+if "ai_analysis" not in st.session_state:
+    st.session_state.ai_analysis = None
+
+if "rag_chunks" not in st.session_state:
+    st.session_state.rag_chunks = []
 
 
 def fmt_time(military: int) -> str:
@@ -99,18 +107,20 @@ if st.session_state.owner is None:
 else:
     owner = st.session_state.owner
 
-    pcol1, pcol2 = st.columns(2)
+    pcol1, pcol2, pcol3 = st.columns(3)
     with pcol1:
         pet_name = st.text_input("Pet name", value="Mochi")
     with pcol2:
         species = st.selectbox("Species", ["dog", "cat", "other"])
+    with pcol3:
+        pet_age = st.number_input("Age (years)", min_value=0, max_value=30, value=1)
 
     if st.button("Add pet"):
         if not pet_name.strip():
             st.error("Pet name cannot be empty.")
         else:
             try:
-                new_pet = Pet(name=pet_name.strip(), species=species, age=0)
+                new_pet = Pet(name=pet_name.strip(), species=species, age=int(pet_age))
                 owner.add_pet(new_pet)
                 st.success(f"Added pet: {pet_name} ({species})")
             except ValueError as e:
@@ -119,7 +129,7 @@ else:
     if owner.get_pets():
         st.write("**Current pets:**")
         pet_rows = [
-            {"Pet": p.name, "Species": p.species, "Tasks": len(p.get_tasks())}
+            {"Pet": p.name, "Species": p.species, "Age": p.age, "Tasks": len(p.get_tasks())}
             for p in owner.get_pets()
         ]
         st.table(pet_rows)
@@ -292,5 +302,48 @@ if st.session_state.scheduler is not None and st.session_state.owner is not None
                     else:
                         st.session_state.action_msg = f"'{task.title}' marked complete."
                     st.session_state.conflicts = scheduler.detect_conflicts()
+                    st.session_state.ai_analysis = None
+                    st.session_state.rag_chunks = []
                     st.rerun()
+
+# --- AI Care Analysis ---
+st.divider()
+st.subheader("AI Care Analysis")
+
+if st.session_state.scheduler is None:
+    st.info("Generate a schedule above to enable AI care analysis.")
+else:
+    preview = get_retrieval_preview(
+        st.session_state.owner.get_pets(),
+        st.session_state.scheduler.last_schedule_details,
+    )
+    if preview:
+        st.caption(f"Will retrieve guidelines for: {', '.join(preview)}")
+
+    if st.button("Analyze schedule with AI"):
+        with st.spinner("Retrieving care guidelines..."):
+            docs = load_docs("knowledge_base")
+            chunks = retrieve(
+                st.session_state.owner.get_pets(),
+                st.session_state.scheduler.last_schedule_details,
+                docs,
+            )
+            st.session_state.rag_chunks = chunks
+        with st.spinner("Generating personalized advice..."):
+            st.session_state.ai_analysis = get_schedule_analysis(
+                st.session_state.scheduler.last_schedule_details,
+                st.session_state.conflicts,
+                chunks,
+                st.session_state.owner,
+            )
+
+    if st.session_state.ai_analysis:
+        st.markdown(st.session_state.ai_analysis)
+
+        if st.session_state.rag_chunks:
+            with st.expander(f"📚 Sources used ({len(st.session_state.rag_chunks)} guidelines)"):
+                for chunk in st.session_state.rag_chunks:
+                    st.markdown(f"**{chunk['source']} — {chunk['section']}**")
+                    st.caption(chunk["text"])
+                    st.divider()
 
