@@ -157,9 +157,14 @@ else:
     with tcol4:
         priority = st.selectbox("Priority", ["low", "medium", "high"], index=2)
 
-    tcol5, = st.columns([2])
+    tcol5, tcol6 = st.columns([2, 2])
     with tcol5:
         frequency = st.selectbox("Frequency", ["once", "daily", "weekly"])
+    with tcol6:
+        preferred_time = st.selectbox(
+            "Preferred time of day",
+            ["any", "morning", "noon", "afternoon", "evening", "night"],
+        )
 
     if st.button("Add task"):
         selected_pet = next((p for p in owner.get_pets() if p.name == selected_pet_name), None)
@@ -172,6 +177,7 @@ else:
                     duration_minutes=int(duration),
                     priority=priority,
                     frequency=frequency,
+                    preferred_time=preferred_time,
                 )
                 selected_pet.add_task(new_task)
                 st.success(f"Added '{task_title}' to {selected_pet_name}")
@@ -192,6 +198,7 @@ else:
                             "Duration (min)": t.duration_minutes,
                             "Priority": t.priority,
                             "Frequency": t.frequency,
+                            "Preferred Time": t.preferred_time,
                         }
                         for t in tasks
                     ]

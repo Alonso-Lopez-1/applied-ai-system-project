@@ -13,6 +13,15 @@ _EXERCISE_KW = ("walk", "exercise", "run", "play", "training", "playdate")
 _GROOM_KW = ("groom", "brush", "nail", "bath", "ear clean")
 _MED_KW = ("medic", "pill", "tablet", "dose", "injection")
 
+# Minutes-from-midnight ranges for each preferred time-of-day label.
+PREFERRED_TIME_RANGES = {
+    "morning":   (360,  720),   # 6:00 AM – 12:00 PM
+    "noon":      (720,  840),   # 12:00 PM – 2:00 PM
+    "afternoon": (840,  1080),  # 2:00 PM – 6:00 PM
+    "evening":   (1080, 1260),  # 6:00 PM – 9:00 PM
+    "night":     (1260, 1440),  # 9:00 PM – midnight
+}
+
 
 def _task_constraint_order(task: "Task", pet: "Pet") -> int:
     """Return a knowledge-base-derived sort index for ordering tasks within the schedule.
@@ -92,6 +101,7 @@ class Task:
     duration_minutes: int
     priority: str  # "low", "medium", "high"
     frequency: str = "once"  # "once", "daily", "weekly"
+    preferred_time: str = "any"  # "any", "morning", "noon", "afternoon", "evening", "night"
     completed: bool = False
     days_of_week: List[str] = field(default_factory=list)  # for weekly: e.g. ["Mon", "Wed"]
     due_date: Optional[datetime.date] = None  # None = always eligible; set for future occurrences
@@ -260,6 +270,7 @@ class Scheduler:
         windows = self.owner.available_time_windows
         remaining_minutes = self._window_minutes()
         window_current_times = [(s // 100) * 60 + (s % 100) for s, _ in windows]
+        window_end_mins = [(e // 100) * 60 + (e % 100) for _, e in windows]
 
         scheduled_tasks: List[Task] = []
         scheduled_details: List[Tuple] = []
@@ -269,14 +280,51 @@ class Scheduler:
             requirement = task.duration_minutes
             placed = False
 
-            for i in range(len(windows)):
-                if requirement <= remaining_minutes[i]:
-                    scheduled_details.append((pet, task, window_current_times[i]))
-                    scheduled_tasks.append(task)
-                    remaining_minutes[i] -= requirement
-                    window_current_times[i] += requirement
-                    placed = True
-                    break
+            pref_range = PREFERRED_TIME_RANGES.get(task.preferred_time)
+
+            # Pass 1 — cursor already sits inside the preferred range.
+            if pref_range:
+                pref_start, pref_end = pref_range
+                for i in range(len(windows)):
+                    if (requirement <= remaining_minutes[i]
+                            and pref_start <= window_current_times[i] < pref_end):
+                        scheduled_details.append((pet, task, window_current_times[i]))
+                        scheduled_tasks.append(task)
+                        remaining_minutes[i] -= requirement
+                        window_current_times[i] += requirement
+                        placed = True
+                        break
+
+            # Pass 2 — window range overlaps the preferred range even though the
+            # cursor hasn't reached it yet.  Advance the cursor to the later of
+            # (current position, preferred start) so the task lands inside the
+            # preferred portion of that window.  The skipped gap is charged
+            # against remaining_minutes so later tasks see accurate capacity.
+            if pref_range and not placed:
+                pref_start, pref_end = pref_range
+                for i in range(len(windows)):
+                    effective_start = max(window_current_times[i], pref_start)
+                    if (effective_start < pref_end
+                            and effective_start + requirement <= window_end_mins[i]):
+                        gap = effective_start - window_current_times[i]
+                        remaining_minutes[i] -= (gap + requirement)
+                        window_current_times[i] = effective_start + requirement
+                        scheduled_details.append((pet, task, effective_start))
+                        scheduled_tasks.append(task)
+                        placed = True
+                        break
+
+            # Pass 3 — fallback: place in any window with enough remaining time.
+            # Also the only pass taken when preferred_time == "any".
+            if not placed:
+                for i in range(len(windows)):
+                    if requirement <= remaining_minutes[i]:
+                        scheduled_details.append((pet, task, window_current_times[i]))
+                        scheduled_tasks.append(task)
+                        remaining_minutes[i] -= requirement
+                        window_current_times[i] += requirement
+                        placed = True
+                        break
 
             if not placed:
                 unscheduled.append((pet, task))

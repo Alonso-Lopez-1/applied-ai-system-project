@@ -8,7 +8,7 @@ import os
 import datetime
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from pawpal_system import Task, Pet, Owner, Scheduler
+from pawpal_system import Task, Pet, Owner, Scheduler, PREFERRED_TIME_RANGES
 
 
 # ------------------------------------------------------------------
@@ -400,3 +400,90 @@ def test_task_fits_exactly_in_remaining_window():
     result = scheduler.generate_schedule()
     assert len(result) == 1, "A task that fits exactly in the window should be scheduled"
     assert result[0].title == "Exact Fit"
+
+
+# ------------------------------------------------------------------
+# Preferred time-of-day tests
+# ------------------------------------------------------------------
+
+def test_preferred_time_defaults_to_any():
+    """Preferred time: Task.preferred_time should default to 'any'."""
+    task = Task(title="Walk", duration_minutes=20, priority="high")
+    assert task.preferred_time == "any"
+
+
+def test_preferred_time_ranges_defines_all_labels():
+    """Preferred time: PREFERRED_TIME_RANGES should contain exactly the five expected labels."""
+    assert set(PREFERRED_TIME_RANGES.keys()) == {"morning", "noon", "afternoon", "evening", "night"}
+
+
+def test_pass1_places_task_when_cursor_already_in_preferred_range():
+    """Preferred time (pass 1): task is placed immediately when the window cursor sits inside
+    the preferred range."""
+    # 6–8 AM window; morning range is 360–720 mins; cursor starts at 360 → in range.
+    task = Task(title="Morning Walk", duration_minutes=20, priority="high", preferred_time="morning")
+    scheduler = _make_scheduler([(600, 800)], [task])
+    scheduler.generate_schedule()
+    _, _, start = scheduler.last_schedule_details[0]
+    assert start == 360, f"Expected 6:00 AM (360), got {start}"
+
+
+def test_pass2_advances_cursor_to_place_task_in_preferred_portion():
+    """Preferred time (pass 2): when a window contains the preferred range but the cursor
+    hasn't reached it yet, the task is advanced to the preferred start time."""
+    # 5–10 PM window (1700–2200). Night range = 1260–1440 (9 PM–midnight).
+    # Cursor starts at 1020 (5 PM) — below night range.
+    # Pass 2 should jump the cursor to 1260 and place the task at 9:00 PM.
+    task = Task(title="Night Bath", duration_minutes=10, priority="medium", preferred_time="night")
+    scheduler = _make_scheduler([(1700, 2200)], [task])
+    scheduler.generate_schedule()
+    _, _, start = scheduler.last_schedule_details[0]
+    assert start == 1260, f"Expected 9:00 PM (1260), got {start}"
+
+
+def test_pass2_does_not_place_task_beyond_window_end():
+    """Preferred time (pass 2): if the preferred start plus task duration exceeds the window
+    end, pass 2 skips that window and the task falls back to pass 3."""
+    # 5–9 PM window (1700–2100 = 1020–1260 mins). Night range starts at 1260.
+    # effective_start = 1260, but window ends at 1260 — 1260+10 > 1260, so no fit.
+    # Pass 3 fallback places the task at the window start instead (1020).
+    task = Task(title="Night Task", duration_minutes=10, priority="high", preferred_time="night")
+    scheduler = _make_scheduler([(1700, 2100)], [task])
+    scheduler.generate_schedule()
+    _, _, start = scheduler.last_schedule_details[0]
+    assert start == 1020, f"Expected fallback to 5:00 PM (1020), got {start}"
+
+
+def test_pass3_fallback_schedules_task_when_no_window_overlaps_preferred_range():
+    """Preferred time (pass 3): task is still scheduled even when no window covers
+    the preferred time range at all."""
+    # Only a morning window. Task prefers night — no overlap possible.
+    # Fallback should place it in the morning window rather than drop it.
+    task = Task(title="Night Task", duration_minutes=10, priority="high", preferred_time="night")
+    scheduler = _make_scheduler([(600, 800)], [task])
+    result = scheduler.generate_schedule()
+    assert len(result) == 1, "Task must be scheduled even when preferred range is unavailable"
+
+
+def test_any_preference_schedules_normally():
+    """Preferred time: 'any' behaves the same as the original scheduler — no preferred pass."""
+    task = Task(title="Generic Task", duration_minutes=20, priority="high", preferred_time="any")
+    scheduler = _make_scheduler([(600, 800)], [task])
+    result = scheduler.generate_schedule()
+    assert len(result) == 1
+    _, _, start = scheduler.last_schedule_details[0]
+    assert start == 360, f"'any' task should start at window open (360), got {start}"
+
+
+def test_pass2_produces_no_time_overlaps():
+    """Preferred time (pass 2): advancing the cursor for a preferred-range placement must
+    not create a time overlap with an earlier task in the same window."""
+    # Window 5–10 PM. High-priority filler goes first (pass 3, "any").
+    # Night Bath (medium, "night") follows via pass 2 — should land at 9 PM, not overlap.
+    filler = Task(title="Evening Task", duration_minutes=60, priority="high", preferred_time="any")
+    night  = Task(title="Night Bath",   duration_minutes=10, priority="medium", preferred_time="night")
+    scheduler = _make_scheduler([(1700, 2200)], [filler, night])
+    scheduler.generate_schedule()
+    conflicts = scheduler.detect_conflicts()
+    overlap_msgs = [c for c in conflicts if "overlap" in c.lower()]
+    assert len(overlap_msgs) == 0, f"Unexpected overlaps: {overlap_msgs}"
