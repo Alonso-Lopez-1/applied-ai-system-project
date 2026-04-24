@@ -55,8 +55,9 @@ source .venv/bin/activate        # macOS/Linux
 # 3. Install dependencies
 pip install -r requirements.txt
 
-# 4. Add your Groq API key
-echo "GROQ_API_KEY=your_key_here" > .env
+# 4. Copy the example env file and add your Groq API key
+cp .env.example .env
+# Then open .env and replace your_groq_api_key_here with your actual key
 ```
 
 ### Run the app
